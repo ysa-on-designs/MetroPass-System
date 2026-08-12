@@ -1,0 +1,297 @@
+#include <SPI.h>
+#include <MFRC522.h>
+#include <Servo.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+// --- Screen Settings ---
+#define SCREEN_WIDTH  128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET    -1
+Adafruit_SSD1306 oled(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+LiquidCrystal_I2C lcd(0x27, 16, 2); 
+
+// --- Pin Definitions ---
+#define SS_PIN     10  // RFID SDA/SS
+#define RST_PIN    9   // RFID RST
+#define SERVO_PIN  3   // Servo Signal Pin
+#define BUZZER_PIN 8   // Piezo Buzzer Pin
+#define TRIG_PIN   6   // Ultrasonic Sensor Trig
+#define ECHO_PIN   5   // Ultrasonic Sensor Echo
+
+// --- Module Initializations ---
+MFRC522 rfid(SS_PIN, RST_PIN);
+Servo trainGate;
+
+// --- Gate & Safety Parameters ---
+const int GATE_CLOSED = 0;    
+const int GATE_OPEN   = 90;   
+const int SAFETY_DIST = 15;   
+
+// --- Authorized Card UID & Load Data ---
+byte authorizedUID[4] = {0xE7, 0x55, 0x1A, 0x15}; 
+float cardBalance = 10.00;
+const float FARE_DUE = 15.00;
+
+// --- OLED ANIMATION DRAWING FUNCTIONS ---
+
+// Draw a large Right Arrow (Walk Through direction)
+void drawLargeRightArrow(int xOffset) {
+  oled.clearDisplay();
+  
+  // Arrow Shaft
+  oled.fillRect(xOffset, 24, 50, 16, SSD1306_WHITE);
+  // Arrow Head
+  oled.fillTriangle(xOffset + 50, 8, xOffset + 50, 56, xOffset + 80, 32, SSD1306_WHITE);
+
+  oled.display();
+}
+
+// Animate the Right Arrow sliding from left to right
+void animatePassArrow() {
+  for (int x = -20; x <= 45; x += 8) {
+    drawLargeRightArrow(x);
+    delay(30);
+  }
+}
+
+// Draw a large Bold 'X' Cross for Denied
+void drawLargeX(bool visible) {
+  oled.clearDisplay();
+  if (visible) {
+    // Thick Cross Line 1
+    oled.drawLine(24, 8, 104, 56, SSD1306_WHITE);
+    oled.drawLine(25, 8, 105, 56, SSD1306_WHITE);
+    oled.drawLine(23, 8, 103, 56, SSD1306_WHITE);
+    
+    // Thick Cross Line 2
+    oled.drawLine(104, 8, 24, 56, SSD1306_WHITE);
+    oled.drawLine(105, 8, 25, 56, SSD1306_WHITE);
+    oled.drawLine(103, 8, 23, 56, SSD1306_WHITE);
+  }
+  oled.display();
+}
+
+// Flash the 'X' Cross 3 times
+void animateCrossDenied() {
+  for (int i = 0; i < 3; i++) {
+    drawLargeX(true);
+    delay(250);
+    drawLargeX(false);
+    delay(150);
+  }
+  drawLargeX(true);
+}
+
+// Draw a pulsing Down Arrow on Standby
+void drawStandbyDownArrow(int offset) {
+  oled.clearDisplay();
+  
+  // Down Arrow Shaft
+  oled.fillRect(56, 10 + offset, 16, 25, SSD1306_WHITE);
+  // Down Arrow Head
+  oled.fillTriangle(36, 35 + offset, 92, 35 + offset, 64, 55 + offset, SSD1306_WHITE);
+
+  oled.display();
+}
+
+// Warning Sign for Obstruction
+void drawObstructionWarning() {
+  oled.clearDisplay();
+  oled.drawTriangle(64, 5, 24, 58, 104, 58, SSD1306_WHITE);
+  oled.drawTriangle(64, 6, 25, 57, 103, 57, SSD1306_WHITE);
+  
+  // Exclamation Point
+  oled.fillRect(62, 20, 5, 20, SSD1306_WHITE);
+  oled.fillRect(62, 45, 5, 5, SSD1306_WHITE);
+
+  oled.display();
+}
+
+void showStandbyUI() {
+  // Reset LCD
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print(F("   TRAIN GATE   "));
+  lcd.setCursor(0, 1);
+  lcd.print(F("TAP CARD TO PASS"));
+
+  // Standby OLED Down Arrow position
+  drawStandbyDownArrow(0);
+}
+
+long getDistanceCM() {
+  digitalWrite(TRIG_PIN, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG_PIN, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG_PIN, LOW);
+
+  long duration = pulseIn(ECHO_PIN, HIGH, 25000);
+  if (duration == 0) return 999;
+  return duration * 0.034 / 2;
+}
+
+void setup() {
+  Serial.begin(9600);
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(TRIG_PIN, OUTPUT);
+  pinMode(ECHO_PIN, INPUT);
+
+  // Init LCD
+  lcd.init();
+  lcd.backlight();
+
+  // Init OLED
+  if (!oled.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    Serial.println(F("OLED Init Failed!"));
+  } else {
+    oled.clearDisplay();
+    oled.display();
+  }
+
+  showStandbyUI();
+
+  // Init SPI & RFID
+  SPI.begin();
+  rfid.PCD_Init();
+
+  // Attach & initialize Servo
+  trainGate.attach(SERVO_PIN);
+  trainGate.write(GATE_CLOSED);
+
+  Serial.println(F("========================================="));
+  Serial.println(F(" ANIMATED OLED SMART TRAIN GATE READY  "));
+  Serial.println(F("========================================="));
+}
+
+void loop() {
+  if (!rfid.PICC_IsNewCardPresent()) return;
+  if (!rfid.PICC_ReadCardSerial()) return;
+
+  // --- AUTHORIZED CARD DETECTED ---
+  if (checkAccess(rfid.uid.uidByte, authorizedUID)) {
+    
+    // Insufficient Balance Check
+    if (cardBalance < FARE_DUE) {
+      Serial.println(F("-> ACCESS DENIED: Low Balance!"));
+      
+      tone(BUZZER_PIN, 200, 400);
+
+      // LCD Display text
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print(F("  LOW BALANCE!  "));
+      lcd.setCursor(0, 1);
+      lcd.print(F("Bal: P"));
+      lcd.print(cardBalance, 2);
+
+      // Flashing 'X' Cross on OLED
+      animateCrossDenied();
+
+      delay(2000);
+      showStandbyUI();
+    } 
+    // Access Granted
+    else {
+      Serial.println(F("-> ACCESS GRANTED!"));
+      
+      tone(BUZZER_PIN, 1000, 100);
+      delay(120);
+      tone(BUZZER_PIN, 1500, 150);
+
+      cardBalance -= FARE_DUE;
+
+      // Update LCD text
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print(F("Deduct: P"));
+      lcd.print(FARE_DUE, 2);
+      lcd.setCursor(0, 1);
+      lcd.print(F("Bal: P"));
+      lcd.print(cardBalance, 2);
+
+      // Open Gate
+      trainGate.write(GATE_OPEN);
+
+      // Animate Arrow Sliding Right while gate opens
+      for (int i = 0; i < 3; i++) {
+        animatePassArrow();
+      }
+
+      // --- ULTRASONIC SAFETY CLOSE LOGIC ---
+      unsigned long clearStartTime = millis();
+      bool isObstructed = false;
+
+      while (millis() - clearStartTime < 1000) {
+        long distance = getDistanceCM();
+
+        if (distance < SAFETY_DIST) {
+          if (!isObstructed) {
+            isObstructed = true;
+            
+            lcd.clear();
+            lcd.setCursor(0, 0);
+            lcd.print(F("OBSTRUCTION!"));
+            lcd.setCursor(0, 1);
+            lcd.print(F("PLEASE PROCEED "));
+
+            drawObstructionWarning();
+          }
+          tone(BUZZER_PIN, 500, 100);
+          clearStartTime = millis();
+          delay(200);
+        } else if (isObstructed && distance >= SAFETY_DIST) {
+          isObstructed = false;
+          
+          lcd.clear();
+          lcd.setCursor(0, 0);
+          lcd.print(F("Deduct: P"));
+          lcd.print(FARE_DUE, 2);
+          lcd.setCursor(0, 1);
+          lcd.print(F("Bal: P"));
+          lcd.print(cardBalance, 2);
+
+          drawLargeRightArrow(30);
+        }
+        delay(50);
+      }
+
+      tone(BUZZER_PIN, 800, 200);
+      trainGate.write(GATE_CLOSED);
+      showStandbyUI();
+    }
+
+  } 
+  // --- INVALID CARD ---
+  else {
+    Serial.println(F("-> ACCESS DENIED: Invalid Card!"));
+
+    tone(BUZZER_PIN, 200, 400);
+
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print(F("  ACCESS DENIED "));
+    lcd.setCursor(0, 1);
+    lcd.print(F(" INVALID CARD! "));
+
+    // Flashing 'X' Cross on OLED
+    animateCrossDenied();
+
+    delay(2000);
+    showStandbyUI();
+  }
+
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+}
+
+bool checkAccess(byte *scanned, byte *authorized) {
+  for (byte i = 0; i < 4; i++) {
+    if (scanned[i] != authorized[i]) return false; 
+  }
+  return true; 
+}
