@@ -26,33 +26,34 @@ MFRC522 rfid(SS_PIN, RST_PIN);
 Servo trainGate;
 
 // --- Gate & Safety Parameters ---
-const int GATE_CLOSED = 0;    
+// Originally 0 Close and 90 open, but it opens inwards
+const int GATE_CLOSED = 180;    
 const int GATE_OPEN   = 90;   
-const int SAFETY_DIST = 15;   
+const int SAFETY_DIST = 10;   
 
 // --- Authorized Card UID & Load Data ---
 byte authorizedUID[4] = {0xE7, 0x55, 0x1A, 0x15}; 
-float cardBalance = 10.00;
+float cardBalance = 250.00;
 const float FARE_DUE = 15.00;
 
 // --- OLED ANIMATION DRAWING FUNCTIONS ---
 
-// Draw a large Right Arrow (Walk Through direction)
-void drawLargeRightArrow(int xOffset) {
+// Draw a large Left-facing Arrow (Walk Through direction)
+void drawLargeLeftArrow(int xOffset) {
   oled.clearDisplay();
   
   // Arrow Shaft
-  oled.fillRect(xOffset, 24, 50, 16, SSD1306_WHITE);
-  // Arrow Head
-  oled.fillTriangle(xOffset + 50, 8, xOffset + 50, 56, xOffset + 80, 32, SSD1306_WHITE);
+  oled.fillRect(xOffset + 30, 24, 50, 16, SSD1306_WHITE);
+  // Arrow Head facing LEFT
+  oled.fillTriangle(xOffset + 30, 8, xOffset + 30, 56, xOffset, 32, SSD1306_WHITE);
 
   oled.display();
 }
 
-// Animate the Right Arrow sliding from left to right
+// Animate the Left Arrow sliding right-to-left (original motion style)
 void animatePassArrow() {
-  for (int x = -20; x <= 45; x += 8) {
-    drawLargeRightArrow(x);
+  for (int x = 70; x >= 5; x -= 8) {
+    drawLargeLeftArrow(x);
     delay(30);
   }
 }
@@ -85,18 +86,6 @@ void animateCrossDenied() {
   drawLargeX(true);
 }
 
-// Draw a pulsing Down Arrow on Standby
-void drawStandbyDownArrow(int offset) {
-  oled.clearDisplay();
-  
-  // Down Arrow Shaft
-  oled.fillRect(56, 10 + offset, 16, 25, SSD1306_WHITE);
-  // Down Arrow Head
-  oled.fillTriangle(36, 35 + offset, 92, 35 + offset, 64, 55 + offset, SSD1306_WHITE);
-
-  oled.display();
-}
-
 // Warning Sign for Obstruction
 void drawObstructionWarning() {
   oled.clearDisplay();
@@ -118,8 +107,8 @@ void showStandbyUI() {
   lcd.setCursor(0, 1);
   lcd.print(F("TAP CARD TO PASS"));
 
-  // Standby OLED Down Arrow position
-  drawStandbyDownArrow(0);
+  // Standby OLED Left-facing Arrow
+  drawLargeLeftArrow(20);
 }
 
 long getDistanceCM() {
@@ -217,7 +206,7 @@ void loop() {
       // Open Gate
       trainGate.write(GATE_OPEN);
 
-      // Animate Arrow Sliding Right while gate opens
+      // Animate Left Arrow sliding right-to-left while gate opens
       for (int i = 0; i < 3; i++) {
         animatePassArrow();
       }
@@ -255,7 +244,7 @@ void loop() {
           lcd.print(F("Bal: P"));
           lcd.print(cardBalance, 2);
 
-          drawLargeRightArrow(30);
+          drawLargeLeftArrow(20);
         }
         delay(50);
       }
